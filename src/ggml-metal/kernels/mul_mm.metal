@@ -34,7 +34,9 @@ void kernel_mul_mm_tensor_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiitg) {
+        ushort tiitg,
+        float  s1_inv,
+        float  s1_scale) {
     constexpr short NR0 = 64;
     constexpr short NK  = 32;
     constexpr short NT  = 4*N_SIMDWIDTH;
@@ -88,10 +90,10 @@ void kernel_mul_mm_tensor_impl(
         FOR_UNROLL (short j = 0; j < NB; ++j) {
             if (FC_mul_mm_bc_inp) {
                 FOR_UNROLL (short i = 0; i < 8; ++i) {
-                    rb[j][i/4][i%4] = k0 + kb[j] + i < args.ne00 ? (S1) y[j][k0 + kb[j] + i] : (S1) 0;
+                    rb[j][i/4][i%4] = k0 + kb[j] + i < args.ne00 ? (S1) (y[j][k0 + kb[j] + i] * (T1) s1_inv) : (S1) 0;
                 }
             } else {
-                rb[j] = (S1_2x4) *((device const T1_2x4 *) (y[j] + k0 + kb[j]));
+                rb[j] = (S1_2x4) ((*((device const T1_2x4 *) (y[j] + k0 + kb[j]))) * (T1) s1_inv);
             }
         }
     };
@@ -139,6 +141,12 @@ void kernel_mul_mm_tensor_impl(
         buf ^= 1;
     }
 
+    if (FC_mul_mm_id_amax) {
+        FOR_UNROLL (uint16_t i = 0; i < cT.get_capacity(); ++i) {
+            cT[i] *= s1_scale;
+        }
+    }
+
     // the tile's own extents clip the store; a slice of the whole output would take its byte offset in int32, which
     // wraps at 2 GiB
     device float * d = (device float *) dst + (uint64_t) im*args.ne1*args.ne0 + (uint64_t) r1*args.ne0 + r0;
@@ -158,16 +166,21 @@ kernel void kernel_mul_mm(
         device const char * src0,
         device const char * src1,
         device       char * dst,
+        device const char * amax,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig [[threadgroup_position_in_grid]],
         ushort tiitg [[thread_index_in_threadgroup]],
         ushort sgitg [[simdgroup_index_in_threadgroup]]) {
     (void) sgitg;
 
+    // src1 scaled by a power of two into half precision's range, and the products scaled back, which is exact
+    const float s1_inv   = FC_mul_mm_id_amax ? ((device const float *) amax)[0] : 1.0f;
+    const float s1_scale = FC_mul_mm_id_amax ? ((device const float *) amax)[1] : 1.0f;
+
     if (FC_mul_mm_nr1_64) {
-        kernel_mul_mm_tensor_impl<64, S0, S0_4x4, S1, S1_2x4, block_q, nl, dequantize_func, T0, T0_4x4, T1, T1_2x4>(args, src0, src1, dst, shmem, tgpig, tiitg);
+        kernel_mul_mm_tensor_impl<64, S0, S0_4x4, S1, S1_2x4, block_q, nl, dequantize_func, T0, T0_4x4, T1, T1_2x4>(args, src0, src1, dst, shmem, tgpig, tiitg, s1_inv, s1_scale);
     } else {
-        kernel_mul_mm_tensor_impl<32, S0, S0_4x4, S1, S1_2x4, block_q, nl, dequantize_func, T0, T0_4x4, T1, T1_2x4>(args, src0, src1, dst, shmem, tgpig, tiitg);
+        kernel_mul_mm_tensor_impl<32, S0, S0_4x4, S1, S1_2x4, block_q, nl, dequantize_func, T0, T0_4x4, T1, T1_2x4>(args, src0, src1, dst, shmem, tgpig, tiitg, s1_inv, s1_scale);
     }
 }
 
@@ -183,10 +196,15 @@ kernel void kernel_mul_mm(
         device const char * src0,
         device const char * src1,
         device       char * dst,
+        device const char * amax,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+
+    // src1 scaled by a power of two into half precision's range, and the products scaled back, which is exact
+    const float s1_inv   = FC_mul_mm_id_amax ? ((device const float *) amax)[0] : 1.0f;
+    const float s1_scale = FC_mul_mm_id_amax ? ((device const float *) amax)[1] : 1.0f;
 
     constexpr int NR0 = 64;
     constexpr int NR1 = 32;
@@ -294,7 +312,7 @@ kernel void kernel_mul_mm(
 
                 const short ib = 4*sx + sy;
 
-                *(sb + 64*ib + 8*ly + lx) = loop_k + iy + i < args.ne00 ? (S1) *((device T1 *) y + i) : 0;
+                *(sb + 64*ib + 8*ly + lx) = loop_k + iy + i < args.ne00 ? (S1) (*((device T1 *) y + i) * (T1) s1_inv) : 0;
             }
         } else {
             const short sx = (tiitg%NL1);
@@ -307,7 +325,7 @@ kernel void kernel_mul_mm(
 
             const short ib = 4*sx + sy;
 
-            *(threadgroup S1_2x4 *)(sb + 64*ib + 8*ly) = (S1_2x4)(*((device T1_2x4 *) y));
+            *(threadgroup S1_2x4 *)(sb + 64*ib + 8*ly) = (S1_2x4)((*((device T1_2x4 *) y)) * (T1) s1_inv);
         }
 
         il = (il + 2 < nl) ? il + 2 : il % 2;
@@ -342,6 +360,13 @@ kernel void kernel_mul_mm(
 
             lsma += 8*64;
             lsmb += 4*64;
+        }
+    }
+
+    if (FC_mul_mm_id_amax) {
+        for (short i = 0; i < 8; i++) {
+            mc[i].thread_elements()[0] *= s1_scale;
+            mc[i].thread_elements()[1] *= s1_scale;
         }
     }
 
@@ -541,15 +566,16 @@ kernel void kernel_mul_mm_id_amax_part_f32(
         ushort tiisg[[thread_index_in_simdgroup]],
         ushort sgitg[[simdgroup_index_in_threadgroup]],
         ushort   ntg[[threads_per_threadgroup]]) {
-    const int nrow = args.ne01*args.ne02;
+    const int nrow = args.ne01*args.ne02*args.ne03;
 
     float lmax = 0.0f;
 
     for (int ir = tgpig; ir < nrow; ir += N_MM_NPART_AMAX) {
         const int i01 = ir % args.ne01;
-        const int i02 = ir / args.ne01;
+        const int i02 = (ir / args.ne01) % args.ne02;
+        const int i03 = ir / (args.ne01*args.ne02);
 
-        device const float * row = (device const float *) (src1 + i02*args.nb02 + i01*args.nb01);
+        device const float * row = (device const float *) (src1 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01);
 
         for (int i00 = tiitg; i00 < args.ne00; i00 += ntg) {
             lmax = max(lmax, fabs(row[i00]));

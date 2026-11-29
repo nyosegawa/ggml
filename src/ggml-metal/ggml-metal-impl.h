@@ -562,6 +562,8 @@ typedef struct {
     int32_t  ne02;
     uint64_t nb01;
     uint64_t nb02;
+    int32_t  ne03;
+    uint64_t nb03;
 } ggml_metal_kargs_mul_mm_id_amax;
 
 typedef struct {

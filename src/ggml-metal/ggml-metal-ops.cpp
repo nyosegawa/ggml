@@ -2773,6 +2773,48 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         //    default: break;
         //}
 
+        const bool use_amax = ggml_metal_op_mul_mat_use_amax(op);
+
+        ggml_metal_buffer_id bid_amax = ggml_metal_get_buffer_id(op);
+        bid_amax.offs += ggml_nbytes(op);
+
+        // the power of two that brings src1 within half precision's range, as kernel_mul_mm_id takes it
+        if (use_amax) {
+            ggml_metal_kargs_mul_mm_id_amax args = {
+                /*.ne00 =*/ ne10,
+                /*.ne01 =*/ ne11,
+                /*.ne02 =*/ ne12,
+                /*.nb01 =*/ nb11,
+                /*.nb02 =*/ nb12,
+                /*.ne03 =*/ ne13,
+                /*.nb03 =*/ nb13,
+            };
+
+            auto pipeline_part = ggml_metal_library_get_pipeline_mul_mm_id_amax_part(lib);
+
+            GGML_ASSERT(pipeline_part.smem <= props_dev->max_theadgroup_memory_size);
+
+            ggml_metal_encoder_set_pipeline(enc, pipeline_part);
+            ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 1);
+            ggml_metal_encoder_set_buffer  (enc, bid_amax, 2);
+
+            ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline_part.smem, 0);
+
+            ggml_metal_encoder_dispatch_threadgroups(enc, N_MM_NPART_AMAX, 1, 1, 256, 1, 1);
+
+            ggml_metal_op_concurrency_reset(ctx);
+
+            auto pipeline_amax = ggml_metal_library_get_pipeline_mul_mm_id_amax(lib);
+
+            ggml_metal_encoder_set_pipeline(enc, pipeline_amax);
+            ggml_metal_encoder_set_buffer  (enc, bid_amax, 0);
+
+            ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, 32, 1, 1);
+
+            ggml_metal_op_concurrency_reset(ctx);
+        }
+
         auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
 
         ggml_metal_kargs_mul_mm args = {
@@ -2797,6 +2839,8 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+        // a product that is not scaled does not read the scale, and takes src1's buffer in its place
+        ggml_metal_encoder_set_buffer  (enc, use_amax ? bid_amax : ggml_metal_get_buffer_id(op->src[1]), 4);
 
         const size_t smem = pipeline.smem;
 
@@ -2856,6 +2900,13 @@ size_t ggml_metal_op_mul_mat_id_extra_amax(const ggml_tensor * op) {
 
     // 2 scaling factors (8 bytes) + N_MM_NPART_AMAX per-threadgroup scales for stage-1
     return 8 + N_MM_NPART_AMAX*sizeof(float);
+}
+
+size_t ggml_metal_op_mul_mat_extra_amax(const ggml_tensor * op) {
+    assert(op->op == GGML_OP_MUL_MAT);
+
+    // the two factors and a part of the largest magnitude per threadgroup, as for MUL_MAT_ID
+    return ggml_metal_op_mul_mat_use_amax(op) ? 8 + N_MM_NPART_AMAX*sizeof(float) : 0;
 }
 
 int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
@@ -2924,6 +2975,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
                 /*.ne02 =*/ ne12,
                 /*.nb01 =*/ nb11,
                 /*.nb02 =*/ nb12,
+                /*.ne03 =*/ 1,
+                /*.nb03 =*/ 0,
             };
 
             auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id_amax_part(lib);

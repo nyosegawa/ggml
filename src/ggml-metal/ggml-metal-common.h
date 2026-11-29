@@ -55,6 +55,10 @@ bool ggml_metal_op_mul_mat_use_fwht (const struct ggml_tensor * op, size_t max_t
 bool ggml_metal_op_mul_mat_use_mm   (const struct ggml_tensor * op, bool has_simdgroup_mm);
 bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm);
 
+// whether kernel_mul_mm scales src1 by a power of two into half precision's range, for a product whose src1 asks for
+// GGML_PREC_F32 and whose operands it stages in half precision
+bool ggml_metal_op_mul_mat_use_amax(const struct ggml_tensor * op);
+
 bool ggml_metal_op_mul_mat_use_mma    (const struct ggml_tensor * op);
 bool ggml_metal_op_mul_mat_may_use_mma(const struct ggml_tensor * op); // graph structure only
 

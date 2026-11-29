@@ -46,6 +46,14 @@ bool ggml_metal_op_mul_mat_use_mm(const struct ggml_tensor * op, bool has_simdgr
            has_simdgroup_mm && ne00 >= 32 && ne11 > 8;
 }
 
+// an F32 matrix by F32 activations that ask for F32 is staged in float, and a BF16 matrix with its activations in
+// bfloat, whose range is float's; every other matrix by F32 activations is staged in half precision, which turns a value
+// past 65504 into inf, as the inputs of a language model's FFN down projections can reach
+bool ggml_metal_op_mul_mat_use_amax(const struct ggml_tensor * op) {
+    return op->op == GGML_OP_MUL_MAT && ggml_get_op_params_i32(op, 3) == GGML_PREC_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+           op->src[0]->type != GGML_TYPE_F32 && op->src[0]->type != GGML_TYPE_BF16;
+}
+
 bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
     const int64_t ne00 = op->src[0]->ne[0];
     const int64_t ne02 = op->src[0]->ne[2];

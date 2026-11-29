@@ -9812,6 +9812,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat_f32_operands(GGML_TYPE_F32, 129, 77, 1000, -1.0f, 1.0f, 6.6e4f, 7.2e4f));
     test_cases.emplace_back(new test_mul_mat_f32_operands(GGML_TYPE_F32, 129, 77, 1000, 6.6e4f, 7.2e4f, -1.0f, 1.0f));
     test_cases.emplace_back(new test_mul_mat_f32_operands(GGML_TYPE_F32, 1024, 192, 288, -1.0f, 1.0f, 6.6e4f, 7.2e4f));
+    // products of F16 and quantized weights whose src1 asks for GGML_PREC_F32, with activations past half precision, as
+    // the inputs of a language model's FFN down projections reach: Drama-3-Japanese's shared expert (2048 outputs of 512
+    // inputs) at 1 to 12 rows, which the mat-vec and few-row kernels take, and at 64 and 363 rows, which Metal's
+    // kernel_mul_mm takes; the tensor API's tiles of 64 columns; and K that does not fill a step of 32
+    for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_XXS}) {
+        for (int64_t n : {1, 4, 12, 64, 363}) {
+            test_cases.emplace_back(new test_mul_mat_f32_operands(type, 2048, n, 512, -1.0f, 1.0f, 6.6e4f, 1.0e5f));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_f32_operands(GGML_TYPE_Q4_K, 1024, 192, 512, -1.0f, 1.0f, 6.6e4f, 1.0e5f));
+    test_cases.emplace_back(new test_mul_mat_f32_operands(GGML_TYPE_F16, 129, 77, 1000, -1.0f, 1.0f, 6.6e4f, 1.0e5f));
+    // and Drama-3-Japanese's experts' down projections, 8 of 32 experts of 2048 outputs of 512 inputs over 64 tokens
+    for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K, GGML_TYPE_IQ3_XXS}) {
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 32, 8, false, 2048, 64, 512, 1.0e5f));
+    }
     // Metal's kernel_mul_mm on the tensor API's matrix units, in every weight type speech.cpp ships, with its tiles of 32
     // and of 64 columns: outputs whose rows and columns end inside a tile, K that does not fill the last step of a tile,
     // broadcast batches, permuted and strided activations, and activations in half precision

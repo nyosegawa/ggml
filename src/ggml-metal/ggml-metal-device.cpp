@@ -974,9 +974,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
     // src1 prec [TAG_GGML_PREC]: F32 by F32 whose src1 asks for F32 is staged in float, the rest in two bytes
     const bool f32_operands = tsrc0 == GGML_TYPE_F32 && tsrc1 == GGML_TYPE_F32 && ggml_get_op_params_i32(op, 3) == GGML_PREC_F32;
 
+    const bool amax = ggml_metal_op_mul_mat_use_amax(op);
+
     snprintf(base, 256, "kernel_mul_mm_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), f32_operands ? "_f32" : "");
-    snprintf(name, 256, "%s_bci=%d_bco=%d_nr1=%d_ne12=%d_ne13=%d_r2=%d_r3=%d",
-             base, bc_inp, bc_out, nr1, ne12, ne13, r2, r3);
+    snprintf(name, 256, "%s_bci=%d_bco=%d_nr1=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_amax=%d",
+             base, bc_inp, bc_out, nr1, ne12, ne13, r2, r3, amax);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -988,6 +990,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
         ggml_metal_cv_set_int16(cv, ne13,  FC_MUL_MM + 3);
         ggml_metal_cv_set_int16(cv, r2,    FC_MUL_MM + 4);
         ggml_metal_cv_set_int16(cv, r3,    FC_MUL_MM + 5);
+        ggml_metal_cv_set_bool(cv, amax,   FC_MUL_MM + 6);
         ggml_metal_cv_set_bool(cv, nr1 == 64, FC_MUL_MM + 8);
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);

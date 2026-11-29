@@ -377,6 +377,30 @@ void ggml_vec_dot_f16(int n, float * GGML_RESTRICT s, size_t bs, ggml_fp16_t * G
     *s = sumf;
 }
 
+void ggml_vec_dot_f16_f32(int n, float * GGML_RESTRICT s, size_t bs, const ggml_fp16_t * GGML_RESTRICT x, size_t bx, const float * GGML_RESTRICT y, size_t by, int nrc) {
+    assert(nrc == 1);
+    GGML_UNUSED(nrc);
+    GGML_UNUSED(bx);
+    GGML_UNUSED(by);
+    GGML_UNUSED(bs);
+
+    // a piece of x at a time, widened into float, since ggml_vec_dot_f16 takes its operands in half precision and, on
+    // NEON with FP16 arithmetic, sums them in half precision, which turns a product or a sum past 65504 into inf
+    constexpr int piece = 256;
+    float xf[piece];
+
+    ggml_float sumf = 0.0;
+    for (int i = 0; i < n; i += piece) {
+        const int k = n - i < piece ? n - i : piece;
+        ggml_cpu_fp16_to_fp32(x + i, xf, k);
+        float part;
+        ggml_vec_dot_f32(k, &part, 0, xf, 0, y + i, 0, 1);
+        sumf += part;
+    }
+
+    *s = sumf;
+}
+
 void ggml_vec_silu_f32(const int n, float * y, const float * x) {
     int i = 0;
 #if defined(__AVX512F__) && defined(__AVX512DQ__)
