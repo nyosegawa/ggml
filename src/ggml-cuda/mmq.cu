@@ -122,13 +122,15 @@ static ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_tensor * src0, const ggm
         prec = (ggml_prec) ggml_get_op_params_i32(dst, 3);
     }
 
-    // Q4 only for the FP4 types on Blackwell
-    GGML_ASSERT(prec == GGML_PREC_UNDEFINED || prec == GGML_PREC_Q8 || prec == GGML_PREC_Q4);
+    // Q4 only for the FP4 types on Blackwell. F32 is requested by the ASR
+    // encoder graphs; CUDA has no F32-prec quantized path yet, so it falls
+    // back to Q8 compute here (metal/vulkan/cpu implement F32 properly).
+    GGML_ASSERT(prec == GGML_PREC_UNDEFINED || prec == GGML_PREC_Q8 || prec == GGML_PREC_Q4 || prec == GGML_PREC_F32);
     const bool can_use_q4 = (src0->type == GGML_TYPE_NVFP4 || src0->type == GGML_TYPE_MXFP4) && blackwell_mma_available(cc);
-    if (prec == GGML_PREC_Q8 || !can_use_q4) {
-        return GGML_PREC_Q8;
+    if (prec == GGML_PREC_Q4 && can_use_q4) {
+        return GGML_PREC_Q4;
     }
-    return GGML_PREC_Q4;
+    return GGML_PREC_Q8;
 }
 
 void ggml_cuda_mul_mat_q(
